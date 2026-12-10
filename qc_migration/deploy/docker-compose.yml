@@ -1,0 +1,83 @@
+# Container topology mirroring the acceptance environment.
+#
+#   redis-old / redis-new : independent Redis containers
+#   worker-a1, worker-a2   : migration group qc-A, initially on redis-old
+#   worker-b1, worker-b2   : group qc-B, already on redis-new
+#
+# Migrate group A with (run from a container on this network):
+#
+#   qc-migrate --group qc-A \
+#     --worker http://worker-a1:9001 --worker http://worker-a2:9001 \
+#     --target-redis redis://redis-new:6379/0 \
+#     --old-redis redis://redis-old:6379/0 \
+#     --old-channel socketio-qc-A
+#
+# Terminals keep their existing client connections and SIDs throughout; only
+# when the report says old_redis_safe_to_shutdown=true may redis-old stop.
+
+services:
+  redis-old:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [qcnet]
+
+  redis-new:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [qcnet]
+
+  worker-a1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      QC_GROUP: qc-A
+      QC_WORKER_ID: a1
+      QC_REDIS_URL: redis://redis-old:6379/0
+      QC_CHANNEL: socketio-qc-A
+      QC_SIO_PORT: "8080"
+      QC_CONTROL_PORT: "9001"
+    networks: [qcnet]
+
+  worker-a2:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      QC_GROUP: qc-A
+      QC_WORKER_ID: a2
+      QC_REDIS_URL: redis://redis-old:6379/0
+      QC_CHANNEL: socketio-qc-A
+      QC_SIO_PORT: "8080"
+      QC_CONTROL_PORT: "9001"
+    networks: [qcnet]
+
+  worker-b1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      QC_GROUP: qc-B
+      QC_WORKER_ID: b1
+      QC_REDIS_URL: redis://redis-new:6379/0
+      QC_CHANNEL: socketio-qc-B
+      QC_SIO_PORT: "8080"
+      QC_CONTROL_PORT: "9001"
+    networks: [qcnet]
+
+  worker-b2:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      QC_GROUP: qc-B
+      QC_WORKER_ID: b2
+      QC_REDIS_URL: redis://redis-new:6379/0
+      QC_CHANNEL: socketio-qc-B
+      QC_SIO_PORT: "8080"
+      QC_CONTROL_PORT: "9001"
+    networks: [qcnet]
+
+networks:
+  qcnet:
+    driver: bridge

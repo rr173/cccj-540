@@ -1,0 +1,27 @@
+# Multi-stage image for a QC Socket.IO worker.
+FROM python:3.11-slim AS base
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# Install dependencies first for better layer caching.
+COPY pyproject.toml /app/pyproject.toml
+COPY qc_migration /app/qc_migration
+RUN pip install --upgrade pip && pip install -e .
+
+# Each container instance is configured entirely through environment vars;
+# see deploy/docker-compose.yml for the per-worker settings.
+ENV QC_GROUP=qc-a \
+    QC_WORKER_ID=worker-1 \
+    QC_REDIS_URL=redis://redis-old:6379/0 \
+    QC_CHANNEL=socketio-qc-a \
+    QC_SIO_PORT=8080 \
+    QC_CONTROL_PORT=9001
+
+EXPOSE 8080 9001
+
+# The module's main() reads the QC_* environment variables.
+CMD ["python", "-m", "qc_migration.worker"]

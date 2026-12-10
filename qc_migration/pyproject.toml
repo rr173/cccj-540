@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qc-migration"
+version = "1.0.0"
+description = "Online group-scoped Redis migration for python-socketio AsyncRedisManager"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "QC Platform" }]
+dependencies = [
+    "python-socketio >= 5.11",
+    "python-engineio >= 4.15.1",
+    "redis >= 5.0",
+    "aiohttp >= 3.8",
+    "bidict >= 0.21.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest >= 7.0",
+    "pytest-asyncio >= 0.23",
+    "fakeredis >= 2.20",
+]
+
+[project.scripts]
+qc-worker = "qc_migration.worker:main"
+qc-migrate = "qc_migration.ops_cli:main"
+
+[tool.setuptools]
+packages = ["qc_migration"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+testpaths = ["tests"]
