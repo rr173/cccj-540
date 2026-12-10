@@ -34,6 +34,7 @@ import json
 
 from aiohttp import web
 
+from .queue_api import add_queue_routes
 from .review_ledger import (
     CompactionError,
     ExportLimitError,
@@ -154,7 +155,11 @@ async def compact(request):
 async def status(request):
     ledger_state = await asyncio.to_thread(
         request.app['review_ledger'].status)
-    return web.json_response({'ok': True, 'ledger': ledger_state})
+    payload = {'ok': True, 'ledger': ledger_state}
+    queue = request.app.get('review_queue')
+    if queue is not None:
+        payload['queue'] = await asyncio.to_thread(queue.status)
+    return web.json_response(payload)
 
 
 def add_review_routes(app):
@@ -165,7 +170,10 @@ def add_review_routes(app):
     app.router.add_post('/reviews/exports/{export_id}/close', close_export)
     app.router.add_post('/reviews/compact', compact)
     app.router.add_get('/reviews/status', status)
+    # Supervisor review queue (enqueue / pending list / idempotent batch
+    # adjudication / receipts), including its path and field-name aliases.
+    add_queue_routes(app)
     return app
 
 
-__all__ = ['add_review_routes', 'LedgerError']
+__all__ = ['add_review_routes', 'add_queue_routes', 'LedgerError']

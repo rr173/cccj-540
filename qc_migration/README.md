@@ -134,7 +134,9 @@ qc_migration/
   worker.py        example Socket.IO worker wiring everything together
   business_api.py  HTTP hooks used by the external business client
   review_ledger.py durable local review-opinion ledger (crash-safe)
-  review_api.py    supervisor HTTP routes for exports and compaction
+  review_queue.py  supervisor re-inspection queue + idempotent batch verdicts
+  review_api.py    supervisor HTTP routes for exports, compaction and the queue
+  queue_api.py     HTTP route aliases/field tolerances for the review queue
   terminal.py      in-process terminal simulator (unit/integration tests)
   ops_cli.py       `qc-migrate` command
 tests/             pytest cases (fakeredis, two groups, four workers)
@@ -192,6 +194,77 @@ GET  /reviews/status                                       inspect the ledger
 
 The ledger directory defaults to `./qc-ledger/<group>/<worker-id>` and can be
 overridden with `--ledger-dir` or the `QC_LEDGER_DIR` environment variable.
+
+### Supervisor re-inspection queue
+
+On top of the ledger, each worker runs a durable **review queue**
+(`review_queue.py`) for the quality supervisor's disputed opinions.  The
+queue is bound to the worker's `ReviewLedger`, shares its single lock and
+keeps a private copy of every enqueued opinion's original JSON in its own
+append-only `queue-journal.log` (same length-prefixed frame discipline as the
+segments; a torn trailing frame is truncated on recovery).
+
+```
+POST /reviews/queue/enqueue        {"ids": [1, 2, 3]}
+GET  /reviews/queue?status=pending&limit=&cursor=
+POST /reviews/queue/adjudicate     {"request_id": "req-1",
+                                    "decisions": [{"id": 1, "verdict": "维持"},
+                                                  {"id": 2, "verdict": "退回重检"}]}
+GET  /reviews/queue/requests/{id}  fetch one stored receipt
+GET  /reviews/queue/requests       list all committed receipts
+GET  /reviews/queue/status         queue counters
+```
+
+The same endpoints are also mounted under `/reviews/review-queue/...` and
+`/reviews/review_queue/...`; `POST /reviews/queue` dispatches enqueue vs
+adjudication from the body shape, and the decision payload accepts
+`{"verdicts": {"1": "维持", "2": "recheck"}}` and English verdict codes
+(`uphold` / `return_recheck`, plus common aliases).
+
+* **Enqueue eligibility.** Only numbers that exist in the current ledger,
+  are above the compaction cutoff (not yet organized) and have never been
+  enqueued are accepted.  The default enqueue call is strict: any ineligible
+  id yields `409 enqueue_rejected` with a per-id reason (`unknown`,
+  `organized`, `already_queued`, `already_decided`) and adds nothing;
+  `{"partial": true}` commits the eligible ids and reports the skips.
+* **Original text is pinned by the queue.** A successful enqueue copies the
+  full ledger record (including the terminal's original JSON) into the queue
+  journal.  A later compaction that moves the opinion out of new exports and
+  reclaims its segment never changes the pending list; the opinion is still
+  shown with its number and original JSON and can still be adjudicated.
+* **Linearizable enqueue/compaction.** Queue and ledger operations share one
+  lock and one commit order, so an enqueue racing compaction is equivalent to
+  either `enqueue -> compact` (the queued copy survives) or
+  `compact -> enqueue` (the id is rejected as organized).
+* **Atomic verdict batches.** A batch carries a supervisor-chosen
+  `request_id` and distinct ids with one verdict each (`维持` or
+  `退回重检`).  It takes effect only when **every** id is still pending:
+  the whole batch is committed in one journal frame and the response is a
+  receipt containing the request id and the per-item verdicts.  Otherwise the
+  whole batch is rejected with `409 batch_not_pending` (and the blocked ids
+  and reasons); no opinion changes state.  Decided items leave the pending
+  list forever and can never be enqueued again.
+* **Contention.** Two supervisors submitting overlapping legal batches are
+  serialized: the first batch commits the shared ids; the second is rejected
+  in full, while the ids unique to it remain pending and can be adjudicated
+  in a later batch.
+* **Idempotent requests.** Replaying a committed `request_id` with the same
+  ids and verdicts returns the *original* receipt (`"replayed": true`)
+  without changing state.  The same request id with different verdicts is
+  rejected with `409 request_id_conflict` and leaves every opinion and the
+  stored receipt untouched.
+* **Crash semantics.** Each batch is one fsynced journal frame that contains
+  all decisions and its receipt.  A hard kill during the save can only leave a
+  partial trailing frame, which recovery discards: after restart the batch
+  is either fully decided (frame committed; its receipt is returned by
+  replay or `GET /reviews/queue/requests/{id}`) or fully pending (torn frame
+  dropped; retrying the same request applies one complete receipt).  Earlier
+  confirmed receipts, the pending originals, the ledger exports and their
+  paging cursors all survive; new opinions and batches continue.
+
+`GET /reviews/status` additionally includes a `queue` summary
+(`pending_count`, `decided_count`, `total_enqueued`, `request_count`,
+`revision`).
 
 
 ## Running the tests

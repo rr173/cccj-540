@@ -34,6 +34,7 @@ from .control import create_control_app
 from .manager import MigratableAsyncRedisManager
 from .review_api import add_review_routes
 from .review_ledger import ReviewLedger
+from .review_queue import ReviewQueue
 
 
 def create_worker(group, worker_id, redis_url, channel='socketio',
@@ -65,6 +66,13 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
             os.path.join(os.getcwd(), 'qc-ledger', group, worker_id))
     ledger = ReviewLedger(ledger_dir)
     app['review_ledger'] = ledger
+
+    # Durable supervisor review queue bound to this worker's ledger.  It
+    # shares the ledger's serialization lock and keeps private copies of
+    # enqueued opinions' original JSON, so compaction cannot remove a
+    # queued opinion before adjudication.
+    review_queue = ReviewQueue(ledger)
+    app['review_queue'] = review_queue
 
     state = {'review_seq': 0, 'call_seq': 0}
 
@@ -172,6 +180,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
     async def _close_ledger(_app):
         # Flush the active segment; persisted state already lives on disk.
         await asyncio.to_thread(ledger.close)
+        await asyncio.to_thread(review_queue.close)
 
     app.on_cleanup.append(_close_ledger)
 
@@ -205,6 +214,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
         'push_room_event': push_room_event,
         'directed_call': directed_call,
         'review_ledger': ledger,
+        'review_queue': review_queue,
     }
 
 
