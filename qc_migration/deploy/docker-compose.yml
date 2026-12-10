@@ -37,6 +37,9 @@ services:
       QC_CHANNEL: socketio-qc-A
       QC_SIO_PORT: "8080"
       QC_CONTROL_PORT: "9001"
+      QC_LEDGER_DIR: /var/lib/qc-worker/ledger
+    volumes:
+      - ledger-a1:/var/lib/qc-worker/ledger
     networks: [qcnet]
 
   worker-a2:
@@ -50,6 +53,9 @@ services:
       QC_CHANNEL: socketio-qc-A
       QC_SIO_PORT: "8080"
       QC_CONTROL_PORT: "9001"
+      QC_LEDGER_DIR: /var/lib/qc-worker/ledger
+    volumes:
+      - ledger-a2:/var/lib/qc-worker/ledger
     networks: [qcnet]
 
   worker-b1:
@@ -63,6 +69,9 @@ services:
       QC_CHANNEL: socketio-qc-B
       QC_SIO_PORT: "8080"
       QC_CONTROL_PORT: "9001"
+      QC_LEDGER_DIR: /var/lib/qc-worker/ledger
+    volumes:
+      - ledger-b1:/var/lib/qc-worker/ledger
     networks: [qcnet]
 
   worker-b2:
@@ -76,8 +85,17 @@ services:
       QC_CHANNEL: socketio-qc-B
       QC_SIO_PORT: "8080"
       QC_CONTROL_PORT: "9001"
+      QC_LEDGER_DIR: /var/lib/qc-worker/ledger
+    volumes:
+      - ledger-b2:/var/lib/qc-worker/ledger
     networks: [qcnet]
 
 networks:
   qcnet:
     driver: bridge
+
+volumes:
+  ledger-a1:
+  ledger-a2:
+  ledger-b1:
+  ledger-b2:

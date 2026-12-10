@@ -133,12 +133,66 @@ qc_migration/
   orchestrator.py  group-wide migration, fail-fast and rollback
   worker.py        example Socket.IO worker wiring everything together
   business_api.py  HTTP hooks used by the external business client
+  review_ledger.py durable local review-opinion ledger (crash-safe)
+  review_api.py    supervisor HTTP routes for exports and compaction
   terminal.py      in-process terminal simulator (unit/integration tests)
   ops_cli.py       `qc-migrate` command
-tests/             26 pytest cases (fakeredis, two groups, four workers)
+tests/             pytest cases (fakeredis, two groups, four workers)
 demo/              real multi-process acceptance harnesses
 deploy/            Dockerfile and docker-compose for the container topology
 ```
+
+## Durable local review ledger
+
+A terminal's `submit_review` acknowledgement is now backed by a crash-safe,
+per-worker local ledger (`review_ledger.py`).  Every successful ack
+corresponds to exactly one fsynced entry with a gap-free, submission-ordered
+sequence number, so opinions can no longer be lost on restart and the quality
+supervisor has a durable way to export them.
+
+### On-disk format and durability
+
+* Records are length-prefixed JSON frames appended to rolling
+  `segment-NNN.log` files; `manifest.json` (written via
+  `tmp + fsync + rename + fsync(dir)`) is the single source of truth for the
+  sequence watermark, segment ranges, open exports and the compaction cutoff.
+* A hard kill mid-write can only leave a partial trailing frame, which is
+  truncated on restart.  Confirmed records, finished compactions and live
+  exports all survive; the unconfirmed record either fully appears or is
+  absent and never consumes or rewrites a confirmed number.
+* Metadata changes (export open/page/close, compaction) are committed through
+  the atomic manifest rename; segment files are only unlinked *after* the
+  manifest that drops them has been committed, so a crash never removes a file
+  a committed manifest still references.
+
+### Supervisor HTTP API (on the worker's Socket.IO port)
+
+```
+POST /reviews/exports                         open a snapshot export
+GET  /reviews/exports/{id}/pages?token=&cursor=&limit=   read a page
+POST /reviews/exports/{id}/close   {"token": "..."}       close an export
+POST /reviews/compact              {"cutoff": N}          organize old entries
+GET  /reviews/status                                       inspect the ledger
+```
+
+* **Snapshot semantics.** Opening an export pins the inclusive
+  `[first_seq, last_seq]` range visible at that commit point and returns an
+  `export_id` plus a secret `token`.  Later submissions and compactions never
+  change an open export's range.  At most two exports may be open at once.
+* **Resumable pagination.** Pages return records in sequence order with a
+  `next_cursor`; omitting the cursor resumes at the position persisted
+  server-side, so paging continues from the same place after a worker restart.
+* **Compaction with pinned history.** `compact(cutoff)` hides every entry with
+  `seq <= cutoff` from future exports while open exports keep reading their own
+  pre-compaction records.  Segments an open export still needs are retained
+  physically until that export closes.  With ~24 MiB of incompressible history
+  and under 1 MiB retained, closing the last relevant export brings the total
+  ledger footprint well under the 12 MiB budget (a test asserts this on real
+  random data).
+
+The ledger directory defaults to `./qc-ledger/<group>/<worker-id>` and can be
+overridden with `--ledger-dir` or the `QC_LEDGER_DIR` environment variable.
+
 
 ## Running the tests
 

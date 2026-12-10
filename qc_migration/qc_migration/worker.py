@@ -32,12 +32,14 @@ from aiohttp import web
 from .business_api import add_business_routes
 from .control import create_control_app
 from .manager import MigratableAsyncRedisManager
+from .review_api import add_review_routes
+from .review_ledger import ReviewLedger
 
 
 def create_worker(group, worker_id, redis_url, channel='socketio',
                   control_port=9001, sio_port=8080, auth_token=None,
                   redis_factory=None, log_level=logging.INFO,
-                  namespaces=('/', '/qc-review')):
+                  namespaces=('/', '/qc-review'), ledger_dir=None):
     """Construct the worker's Socket.IO server, manager and aiohttp apps."""
     logging.basicConfig(
         level=log_level,
@@ -54,7 +56,25 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
     app = web.Application()
     sio.attach(app)
 
+    # One durable local ledger per worker.  Every successful submit_review
+    # ack corresponds to one fsynced ledger entry; the directory survives
+    # worker restarts so supervisors can page and re-export old opinions.
+    if ledger_dir is None:
+        ledger_dir = os.environ.get(
+            'QC_LEDGER_DIR',
+            os.path.join(os.getcwd(), 'qc-ledger', group, worker_id))
+    ledger = ReviewLedger(ledger_dir)
+    app['review_ledger'] = ledger
+
     state = {'review_seq': 0, 'call_seq': 0}
+
+    async def _persist_review(sid, data):
+        """Durably store an opinion before the terminal is acknowledged."""
+        # The ledger does blocking fsync I/O; keep the event loop responsive.
+        seq = await asyncio.to_thread(ledger.append, data, sid)
+        logger.info('review persisted seq=%d sid=%s', seq, sid)
+        return {'ok': True, 'received_by': worker_id, 'seq': seq,
+                'echo': data}
 
     class _ReviewNamespace(socketio.AsyncNamespace):
         def __init__(self, namespace):
@@ -77,7 +97,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
             return {'ok': True}
 
         async def on_submit_review(self, sid, data):
-            return {'ok': True, 'received_by': worker_id, 'echo': data}
+            return await _persist_review(sid, data)
 
     for ns in namespaces:
         if ns == '/':
@@ -105,8 +125,10 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
     @sio.event
     async def submit_review(sid, data):
         # Terminal -> worker acknowledgement for ordinary pushed entries.
+        # The opinion is fsynced to the local ledger before the ack is sent,
+        # so every success echo maps to one durable, exportable record.
         logger.info('review submitted by sid=%s payload=%r', sid, data)
-        return {'ok': True, 'received_by': worker_id, 'echo': data}
+        return await _persist_review(sid, data)
 
     @sio.event
     async def delayed_ack_ready(sid, data):
@@ -141,9 +163,17 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
     app['manager'] = manager
     app['group'] = group
     app['worker_id'] = worker_id
+    app['ledger_dir'] = ledger_dir
     add_business_routes(app)
+    add_review_routes(app)
 
     control_app = create_control_app(manager, auth_token=auth_token)
+
+    async def _close_ledger(_app):
+        # Flush the active segment; persisted state already lives on disk.
+        await asyncio.to_thread(ledger.close)
+
+    app.on_cleanup.append(_close_ledger)
 
     async def start():
         # The upstream server only calls manager.initialize() when the first
@@ -174,6 +204,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
         'manager': manager, 'start': start, 'logger': logger,
         'push_room_event': push_room_event,
         'directed_call': directed_call,
+        'review_ledger': ledger,
     }
 
 
@@ -193,13 +224,16 @@ def main(argv=None):  # pragma: no cover - thin CLI wrapper
                         default=int(os.environ.get('QC_CONTROL_PORT', '9001')))
     parser.add_argument('--auth-token',
                         default=os.environ.get('QC_CONTROL_TOKEN'))
+    parser.add_argument('--ledger-dir',
+                        default=os.environ.get('QC_LEDGER_DIR'),
+                        help='directory for the durable review ledger')
     parser.add_argument('--debug', action='store_true')
     args = parser.parse_args(argv)
 
     worker = create_worker(
         args.group, args.worker_id, args.redis_url, channel=args.channel,
         control_port=args.control_port, sio_port=args.sio_port,
-        auth_token=args.auth_token,
+        auth_token=args.auth_token, ledger_dir=args.ledger_dir,
         log_level=logging.DEBUG if args.debug else logging.INFO)
 
     async def run():

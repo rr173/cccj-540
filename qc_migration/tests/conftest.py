@@ -68,7 +68,7 @@ def _force_sid(sio, sid_value):
 
 
 @pytest_asyncio.fixture
-async def topology(redis_pool):
+async def topology(redis_pool, tmp_path):
     """Build two groups, two workers each, on separate fake Redis servers."""
     workers = {}
     configs = [
@@ -79,13 +79,14 @@ async def topology(redis_pool):
         ('B', 'b2', 'R2', 8104, 9104),
     ]
     for group, wid, redis_name, sio_port, ctrl_port in configs:
+        ledger_dir = str(tmp_path / 'ledger' / wid)
         worker = create_worker(
             group=f'qc-{group}', worker_id=wid,
             redis_url=f'redis://{redis_name}:6379/0',
             channel=f'socketio-qc-{group}',
             sio_port=sio_port, control_port=ctrl_port,
             redis_factory=redis_pool.factory(redis_name),
-            log_level=logging.ERROR)
+            log_level=logging.ERROR, ledger_dir=ledger_dir)
         runners = await worker['start']()
         workers[wid] = {
             'worker': worker, 'runners': runners,
@@ -96,6 +97,7 @@ async def topology(redis_pool):
     for item in workers.values():
         for runner in item['runners']:
             await runner.cleanup()
+        item['worker']['review_ledger'].close()
         await item['worker']['manager'].shutdown()
 
 

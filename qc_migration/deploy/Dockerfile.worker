@@ -19,7 +19,12 @@ ENV QC_GROUP=qc-a \
     QC_REDIS_URL=redis://redis-old:6379/0 \
     QC_CHANNEL=socketio-qc-a \
     QC_SIO_PORT=8080 \
-    QC_CONTROL_PORT=9001
+    QC_CONTROL_PORT=9001 \
+    QC_LEDGER_DIR=/var/lib/qc-worker/ledger
+
+# The ledger directory must be a mounted volume so confirmed review opinions,
+# open exports and compaction state survive container restarts.
+VOLUME ["/var/lib/qc-worker/ledger"]
 
 EXPOSE 8080 9001
 

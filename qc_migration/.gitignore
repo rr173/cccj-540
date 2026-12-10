@@ -1,0 +1,8 @@
+# Default local review-ledger directory (override with --ledger-dir or
+# QC_LEDGER_DIR); each worker's durable state lives under here.
+qc-ledger/
+
+# Test/pytest artifacts
+.pytest_cache/
+__pycache__/
+*.pyc
