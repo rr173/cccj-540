@@ -351,6 +351,15 @@ class ReviewQueue:
         self._items = {}
         # request_id -> committed receipt, in commit order.
         self._requests = {}
+        # request_id -> journal revision at which it committed.  The
+        # subscription event store uses this to tell receipts that predate
+        # it (never event-worthy) apart from a receipt whose change event
+        # was lost to a kill right after the commit (must be re-journaled
+        # during recovery).
+        self._request_revisions = {}
+        # Optional qc_migration.review_events store, registered after
+        # construction; notified under this lock after each committed batch.
+        self._event_listener = None
         self._revision = 0
         self._recover()
 
@@ -409,6 +418,7 @@ class ReviewQueue:
             request_id = event['request_id']
             receipt = event['receipt']
             self._requests[request_id] = receipt
+            self._request_revisions[request_id] = revision
             for decision in receipt.get('decisions', []):
                 seq = int(decision['seq'])
                 item = self._items.get(seq)
@@ -737,6 +747,7 @@ class ReviewQueue:
             self._append_event(event)
             self._revision = revision
             self._requests[rid] = receipt
+            self._request_revisions[rid] = revision
             for seq, raw, code, label in parsed:
                 item = self._items[seq]
                 item['status'] = 'decided'
@@ -745,6 +756,15 @@ class ReviewQueue:
                 item['verdict_label'] = label
                 item['request_id'] = rid
                 item['decided_at'] = at
+            # The batch is committed and durable; let the subscription store
+            # journal exactly one change event carrying the full receipt.
+            # Replays of this request id return earlier and never produce
+            # another event.  A kill before this line leaves a committed
+            # receipt without an event, which the store re-appends during
+            # recovery.
+            listener = self._event_listener
+            if listener is not None:
+                listener.on_ruling_committed(rid, receipt)
             return receipt, False
 
     decide = adjudicate
@@ -769,6 +789,22 @@ class ReviewQueue:
         """Return every committed receipt in commit order."""
         with self._lock:
             return list(self._requests.values())
+
+    def receipts_after_revision(self, revision):
+        """Committed receipts newer than ``revision``, in commit order.
+
+        Returns ``(revision, request_id, receipt)`` triples.  Used by the
+        subscription event store during recovery to re-journal the (at most
+        one) ruling whose commit was durable but whose change event was lost
+        to a kill, without inventing events for rulings that predate the
+        store itself.
+        """
+        with self._lock:
+            return [
+                (self._request_revisions.get(rid, 0), rid, receipt)
+                for rid, receipt in self._requests.items()
+                if self._request_revisions.get(rid, 0) > revision
+            ]
 
     def status(self):
         with self._lock:

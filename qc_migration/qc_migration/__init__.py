@@ -21,6 +21,15 @@ from .manager import (
     MigrationState,
     build_manager,
 )
+from .review_events import (
+    ChangeFeed,
+    ReviewEventStore,
+    ReviewSubscriptionStore,
+    SubscriptionError,
+    SubscriptionNotFound,
+    SubscriptionStore,
+    SubscriptionValidationError,
+)
 from .review_ledger import (
     CompactionError,
     ExportLimitError,
@@ -61,6 +70,13 @@ __all__ = [
     'BatchNotPending',
     'RequestConflict',
     'ReceiptNotFound',
+    'ReviewEventStore',
+    'SubscriptionStore',
+    'ReviewSubscriptionStore',
+    'ChangeFeed',
+    'SubscriptionError',
+    'SubscriptionNotFound',
+    'SubscriptionValidationError',
 ]
 
 __version__ = '1.0.0'

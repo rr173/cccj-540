@@ -33,6 +33,7 @@ from .business_api import add_business_routes
 from .control import create_control_app
 from .manager import MigratableAsyncRedisManager
 from .review_api import add_review_routes
+from .review_events import ReviewEventStore
 from .review_ledger import ReviewLedger
 from .review_queue import ReviewQueue
 
@@ -73,6 +74,15 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
     # queued opinion before adjudication.
     review_queue = ReviewQueue(ledger)
     app['review_queue'] = review_queue
+
+    # Durable change-event journal with named, resumable subscriptions for
+    # the external audit programs.  It journals one event per committed
+    # opinion (payload referenced, not copied) and one per committed ruling
+    # batch (full receipt), and pins the ledger segments an unacknowledged
+    # event can still reference, so offline programs catch up in order even
+    # after compaction.
+    review_events = ReviewEventStore(ledger, review_queue)
+    app['review_events'] = review_events
 
     state = {'review_seq': 0, 'call_seq': 0}
 
@@ -181,6 +191,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
         # Flush the active segment; persisted state already lives on disk.
         await asyncio.to_thread(ledger.close)
         await asyncio.to_thread(review_queue.close)
+        await asyncio.to_thread(review_events.close)
 
     app.on_cleanup.append(_close_ledger)
 
@@ -215,6 +226,7 @@ def create_worker(group, worker_id, redis_url, channel='socketio',
         'directed_call': directed_call,
         'review_ledger': ledger,
         'review_queue': review_queue,
+        'review_events': review_events,
     }
 
 

@@ -135,6 +135,16 @@ class ReviewLedger:
         self.directory = os.path.abspath(directory)
         self.segment_max_bytes = segment_max_bytes
         self._lock = threading.RLock()
+        # Optional collaborators, registered after construction by the
+        # subscription event store (qc_migration.review_events).  Both run
+        # under ``self._lock`` while it is already held:
+        # * ``_event_listener.on_opinion_committed(seq)`` is invoked at the
+        #   end of every committed append, after the record is durable;
+        # * ``_retention_hook()`` returns the lowest sequence number still
+        #   referenced by an unacknowledged subscription event (or None), so
+        #   compaction keeps the segments a subscription can still re-read.
+        self._event_listener = None
+        self._retention_hook = None
         self._active_fh = None
         self._active_path = None
         # lo seq -> file offset index for the active segment, rebuilt lazily.
@@ -412,6 +422,14 @@ class ReviewLedger:
                 # scan rebuilds its hi and the watermark from the frames that
                 # actually reached disk.
                 self._write_manifest(state)
+            # The record is fully durable (and its segment manifest-known)
+            # at this point; let the subscription store journal the matching
+            # change event before the terminal is acknowledged.  A kill
+            # before this line leaves a committed record without an event,
+            # which the store re-appends during recovery.
+            listener = self._event_listener
+            if listener is not None:
+                listener.on_opinion_committed(seq)
             return seq
 
     def _create_active_segment(self, base_seq):
@@ -618,6 +636,32 @@ class ReviewLedger:
             seg['retained'] = False
         for export in state['exports'].values():
             self._pin_segments_for(export['first'], export['last'])
+        # Subscription floor: segments holding records that an
+        # unacknowledged change event can still reference must survive
+        # compaction sweeps exactly like export-pinned ones.
+        hook = self._retention_hook
+        floor = hook() if hook is not None else None
+        if floor is not None:
+            for seg in state['segments']:
+                if seg['hi'] >= floor:
+                    seg['retained'] = True
+
+    def reclaim_unpinned_history(self):
+        """Re-derive retention and physically drop unpinned history segments.
+
+        Called by the subscription store after an acknowledgement advances
+        every subscription past some records: segments those records lived in
+        may now be reclaimable.  The commit protocol matches
+        :meth:`close_export` -- the manifest drop is committed before any
+        file is unlinked.  Returns the removed segment names.
+        """
+        with self._lock:
+            self._recompute_retention()
+            removed = self._sweep_segments()
+            if removed:
+                self._write_manifest(self._state)
+                self._unlink_files(removed)
+            return removed
 
     def _sweep_segments(self):
         """Plan the deletion of history segments without touching the disk.

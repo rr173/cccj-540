@@ -23,7 +23,14 @@ handle over the opinions terminals submit with ``submit_review``:
     records above the cutoff while open exports keep their own snapshot.
 
 ``GET  /reviews/status``
-    inspect the ledger (watermarks, segments, open exports and disk usage).
+    inspect the ledger (watermarks, segments, open exports and disk usage),
+    the review queue and the subscription store.
+
+The supervisor review-queue routes (enqueue / pending list / idempotent
+batch adjudication / receipts) are attached by ``add_queue_routes`` and the
+audit-program subscription routes (open / list / read events / acknowledge)
+by ``add_subscription_routes``; both are pulled in here so a worker only
+calls ``add_review_routes``.
 
 All responses are JSON.  Unknown/invalid export credentials return 404, the
 two-export limit returns 409 and bad request parameters return 400.
@@ -42,6 +49,7 @@ from .review_ledger import (
     LedgerError,
     MAX_PAGE_SIZE,
 )
+from .subscription_api import add_subscription_routes
 
 
 def _json_error(exc, status):
@@ -159,6 +167,9 @@ async def status(request):
     queue = request.app.get('review_queue')
     if queue is not None:
         payload['queue'] = await asyncio.to_thread(queue.status)
+    events = request.app.get('review_events')
+    if events is not None:
+        payload['subscriptions'] = await asyncio.to_thread(events.status)
     return web.json_response(payload)
 
 
@@ -173,7 +184,10 @@ def add_review_routes(app):
     # Supervisor review queue (enqueue / pending list / idempotent batch
     # adjudication / receipts), including its path and field-name aliases.
     add_queue_routes(app)
+    # Resumable business-change subscriptions for external audit programs.
+    add_subscription_routes(app)
     return app
 
 
-__all__ = ['add_review_routes', 'add_queue_routes', 'LedgerError']
+__all__ = ['add_review_routes', 'add_queue_routes', 'add_subscription_routes',
+           'LedgerError']

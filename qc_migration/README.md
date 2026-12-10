@@ -135,8 +135,10 @@ qc_migration/
   business_api.py  HTTP hooks used by the external business client
   review_ledger.py durable local review-opinion ledger (crash-safe)
   review_queue.py  supervisor re-inspection queue + idempotent batch verdicts
+  review_events.py change-event journal + resumable audit subscriptions
   review_api.py    supervisor HTTP routes for exports, compaction and the queue
   queue_api.py     HTTP route aliases/field tolerances for the review queue
+  subscription_api.py HTTP routes for the audit-program subscriptions
   terminal.py      in-process terminal simulator (unit/integration tests)
   ops_cli.py       `qc-migrate` command
 tests/             pytest cases (fakeredis, two groups, four workers)
@@ -265,6 +267,69 @@ adjudication from the body shape, and the decision payload accepts
 `GET /reviews/status` additionally includes a `queue` summary
 (`pending_count`, `decided_count`, `total_enqueued`, `request_count`,
 `revision`).
+
+### Resumable business-change subscriptions
+
+Exports and receipts give an audit program two *separate* views, and both
+move under it: once the supervisor compacts the ledger, an offline program
+loses the organized-away opinions and can never reconstruct the order in
+which opinions and rulings interleaved.  The **change-event store**
+(`review_events.py`) closes that gap with a durable, station-scoped event
+journal and named, resumable **subscriptions** -- one per audit program,
+each with its own independently confirmed position.
+
+```
+POST /reviews/subscriptions                    {"name": "audit-1"}
+GET  /reviews/subscriptions                    list every program's progress
+GET  /reviews/subscriptions/{name}             one program's watermarks
+GET  /reviews/subscriptions/{name}/events?after=&limit=   read a page
+POST /reviews/subscriptions/{name}/ack         {"upto": N}
+GET  /reviews/subscriptions/{name}/status      same as GET .../{name}
+```
+
+* **Station-ordered change events.**  Every successful `submit_review`
+  journals exactly one *opinion* event (the event carries the opinion
+  number and, at read time, the original JSON); every committed
+  adjudication batch journals exactly one *ruling* event carrying the
+  complete receipt.  Events are numbered with a gap-free `event_id` in
+  station submission order.  Replaying an already-committed ruling request
+  returns the original receipt and journals **no** new event.
+* **Named, idempotent subscriptions.**  A program opens its subscription
+  once under a stable name; re-opening the same name (after a reconnect or
+  a worker restart) returns the persisted progress untouched.  A new
+  subscription sees only business committed *after* it opened.
+* **Independent, durable confirmations.**  `ack {"upto": N}` confirms the
+  contiguous processed prefix and is committed atomically
+  (`tmp + fsync + rename + fsync(dir)`).  The two programs' watermarks
+  never affect each other.  Reads default to right after the confirmed
+  watermark, so a program simply re-reads when in doubt: unacknowledged
+  events are always re-readable with unchanged identifiers.
+* **Offline programs never lose events.**  Submissions, rulings, exports
+  and compactions never wait on a subscription.  Compaction still hides
+  organized records from *new* exports, but the ledger's retention now also
+  pins every segment an unacknowledged opinion event can still reference:
+  the offline program catches up in the original order even after its
+  opinions disappeared from fresh exports, and the pinned bytes are
+  physically reclaimed once every subscription has confirmed past them.
+* **Payloads are stored once.**  Opinion events reference the ledger record
+  by sequence number instead of copying the JSON, which is what keeps the
+  scale scenario within budget: with ~40 MiB of incompressible opinions,
+  two subscriptions (one offline), a few small rulings and the first half
+  organized away, ledger + subscription files stay under 48 MiB while the
+  offline program can still re-read every event (asserted by a test on real
+  random data).
+* **Crash semantics.**  The change event is journaled (and fsynced) after
+  the business record is durable and before the caller is answered, all
+  under the ledger's single lock.  A hard kill can leave at most one
+  committed operation without its event; recovery truncates a torn trailing
+  journal frame and re-journals the missing event at the tail -- its
+  correct chronological position -- without ever inventing events for
+  business that predates the store (tracked via persisted baselines) or
+  duplicating events that did reach disk.  Confirmed watermarks either
+  survive whole or the events are simply offered again.
+
+`GET /reviews/status` additionally includes a `subscriptions` summary
+(`high_watermark`, per-subscription `start`/`ack`, `retention_floor`).
 
 
 ## Running the tests
